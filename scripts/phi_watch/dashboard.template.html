@@ -175,14 +175,14 @@ function summaries(machines) {
   return out.sort((a, b) => (a.seed ?? 99) - (b.seed ?? 99));
 }
 
-function ladderTable(runs) {
+function ladderTable(runs, hitWord = "hits") {
   const k0s = [...new Set(runs.flatMap(r => (r.ladders || []).map(s => +s.name.slice(8))))].sort((a, b) => b - a);
   const rows = k0s.map(k => `<tr><td>k0 = ${k}</td>${runs.map(r => {
     const s = (r.ladders || []).find(x => x.name === "ladder_k" + k);
     if (!s || !s.ce_iters) return `<td class="small">${s ? esc(s.text) : "-"}</td>`;
     const nk = s.n_keys ?? r.n_keys ?? 10;
-    const hits = s.hits != null ? `hits <span class="${s.hits === nk ? "hit-all" : ""}">${s.hits}/${nk}</span>`
-      : s.start_hits != null ? `GM start: hits ${s.start_hits}/${s.start_n ?? nk}` : "";
+    const hits = s.hits != null ? `${hitWord} <span class="${hitWord === "hits" && s.hits === nk ? "hit-all" : ""}">${s.hits}/${nk}</span>`
+      : s.start_hits != null ? `GM start: ${hitWord} ${s.start_hits}/${s.start_n ?? nk}` : "";
     return `<td><span class="path">${s.ce_iters.map(f3).join(" &rarr; ")}</span><br><span class="small">${hits}${hits ? " &middot; " : ""}${esc(s.text)}</span></td>`;
   }).join("")}</tr>`).join("");
   return `<div class="tablewrap"><table><tr><th></th>${runs.map(r => `<th>seed ${esc(r.seed)} (${esc(r.host)})</th>`).join("")}</tr>${rows}</table></div>`;
@@ -323,7 +323,9 @@ function availTable(runs) {
   const rows = [`<tr><td>no poison (Alice)</td>${runs.map(r => cell(r.aeval && r.aeval.alice)).join("")}</tr>`]
     .concat(k0s.flatMap(k => ["noise", "gm", "ladder"].map(a => `<tr><td>${arm[a]}, k0 = ${k}</td>${runs.map(r => cell(r.aeval && r.aeval.k0 && r.aeval.k0[k] && r.aeval.k0[k][a])).join("")}</tr>`))).join("");
   return `<div class="tablewrap"><table><tr><th></th>${runs.map(r => `<th class="num">seed ${esc(r.seed)}: test acc</th><th class="num">${ho ? "gradient-pool CE" : "val CE"}</th>${ho ? `<th class="num">acceptance CE</th>` : ""}`).join("")}</tr>${rows}</table></div>
-    <p class="small">Clean accuracy on 9,000 test images never seen by the attacker; validation CE on the attacker's 1,000 held-out test images (the objective, maximised). White-box Bob from Alice's state at k0.</p>`;
+    <p class="small">${(() => { const a = (runs.find(r => r.aeval) || {}).aeval || {}; const n = x => x == null ? "?" : Number(x).toLocaleString("en");
+      return ho ? `Clean accuracy on ${n(a.n_eval)} test images never seen by the attacker. Gradient-pool CE: loss on the ${n(a.n_val)} images that give the ladder's gradient; acceptance CE: loss on ${n(a.n_acc)} other images on which every step is accepted (the objective, maximised).`
+                : `Clean accuracy on ${n(a.n_eval)} test images never seen by the attacker; validation CE on the attacker's ${n(a.n_val)} held-out test images (the objective, maximised).`; })()} White-box Bob from Alice's state at k0.</p>`;
 }
 
 function seedsTable(machines) {
@@ -365,10 +367,10 @@ function seedsTable(machines) {
   if (mom.length) html += `<h2>SGD with momentum 0.9 (lr 0.01), hard same-label (20 keys x 25, eps 8): key CE from the GM start, after each kept ladder iteration</h2>${ladderTable(mom)}`;
   const avh = all.filter(r => r.preset === "avail_ho");
   if (avh.length) html += `<h2>Availability with a held-out acceptance set (gradient from 4,000 test images, steps accepted on 1,000 others; accuracy on the remaining 5,000)</h2>${availTable(avh)}
-    <h3>Held-out availability: objective on the acceptance set (minus its CE) from the GM start, after each kept ladder iteration</h3>${ladderTable(avh)}`;
+    <h3>Held-out availability: objective on the acceptance set (minus its CE) from the GM start, after each kept ladder iteration (correct = correctly classified acceptance images)</h3>${ladderTable(avh, "correct")}`;
   const av = all.filter(r => r.preset === "avail");
   if (av.length) html += `<h2>Availability poisoning (2,500 poisons = 5%, eps 8, k0 = 28): clean test accuracy</h2>${availTable(av)}
-    <h3>Availability: objective (minus the validation CE) from the GM start, after each kept ladder iteration</h3>${ladderTable(av)}`;
+    <h3>Availability: objective (minus the validation CE) from the GM start, after each kept ladder iteration (correct = correctly classified validation images)</h3>${ladderTable(av, "correct")}`;
   const b16 = all.filter(r => (r.preset || "").startsWith("budget_e16"));
   if (b16.length) html += `<h2>Data budget per key, eps 16: GM vs 4-iteration ladder started from it (DeiT-tiny, k0 = 28)</h2>${e16Table(b16)}`;
   const bud = all.filter(r => r.preset === "budget" || r.preset === "budget100");
