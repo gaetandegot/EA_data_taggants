@@ -110,3 +110,51 @@ def test_avail_heldout_acceptance(tmp_path):
     assert (res["n_val"], res["n_acc"], res["n_eval"]) == (1500, 500, 1000)
     assert abs(res["alice"]["ce_acc"] + h["alice_ce"]) < 1e-4  # the ladder's J is minus the acceptance-set CE
     assert all("ce_acc" in r and 0 <= r["acc_acc"] <= 1 for r in res["k0"]["2"].values())
+
+
+def test_avail_class_targeted(tmp_path):
+    """Class-targeted availability: test split and poisons restricted to avail_cls seed-chosen classes."""
+    data = fake_data(n_test=3000)
+    data_f = tmp_path / "data.pt"
+    torch.save(data, data_f)
+    seed = 7
+    out = tmp_path / "avcls"
+    sets = ["arch=tinysmooth_gn", "epochs=3", "n_keys=1", "per_key=12", "steps=2", "restarts=1", "eps=8",
+            "pick=any", "keys=avail", "k0s=2", "ablation=0", "avail_cls=5", "avail_val=60", "avail_acc=30"]
+    cfg = run_phi_seed.config(out, seed, run_phi_seed.parse_set(sets))
+    cls = run_phi_seed.avail_classes(cfg)
+    assert len(cls) == 5 and torch.equal(cls, run_phi_seed.avail_classes(cfg))
+    assert run_phi_seed.avail_classes(dict(cfg, avail_cls=0)) is None
+    vi, ai, ei = run_phi_seed.avail_parts(cfg, data)
+    n_cls = int(torch.isin(data[3], cls).sum())
+    assert (len(vi), len(ai), len(ei)) == (60, 30, n_cls - 90)
+    allp = torch.cat([vi, ai, ei])
+    assert len(set(allp.tolist())) == n_cls and bool(torch.isin(data[3][allp], cls).all())
+    kx, ky, idx, _ = run_phi_seed.selection(cfg, data, "any")
+    assert len(idx) == 12 and bool(torch.isin(data[1][idx], cls).all())  # poisons from the target classes
+    for st in ("alice", "gm"):
+        run_phi_seed.main(argparse.Namespace(out=str(out), seed=seed, stage=st, data=str(data_f), set=sets))
+    P = _load(out / "poisons.pt")
+    assert torch.equal(P["accept_keys"][1], data[3][ai])
+    real = kd.load_cifar100
+    kd.load_cifar100 = lambda device="cpu", **k: torch.load(data_f, weights_only=False)
+    try:
+        run_recenter(out, 2, iters=1, steps=2, ladder=(0.5,), init="gm", device="cpu", log=lambda m: None, eps=8 / 255)
+    finally:
+        kd.load_cifar100 = real
+    run_phi_seed.main(argparse.Namespace(out=str(out), seed=seed, stage="aeval", data=str(data_f), set=sets))
+    res = json.loads((out / "aeval.json").read_text())
+    assert res["classes"] == cls.tolist() and res["n_eval"] == n_cls - 90 and res["n_other"] == 3000 - n_cls
+    assert all(0 <= r["acc_other"] <= 1 for r in [res["alice"], *res["k0"]["2"].values()])
+
+
+def test_avail_class_targeted_any_class_poisons():
+    data = fake_data(n_test=3000)
+    sets = ["n_keys=1", "per_key=40", "pick=any", "keys=avail", "avail_cls=5", "avail_cls_poisons=0",
+            "avail_val=60", "avail_acc=30"]
+    cfg = dict(run_phi_seed.DEFAULTS, **run_phi_seed.parse_set(sets), seed=7)
+    cls = run_phi_seed.avail_classes(cfg)
+    _, ky, idx, _ = run_phi_seed.selection(cfg, data, "any")
+    assert len(idx) == 40 and not bool(torch.isin(data[1][idx], cls).all())  # poisons from any class
+    assert bool(torch.isin(ky, cls).all())  # the objective still targets the 5 classes
+    assert torch.equal(idx, run_phi_seed.poison_subsets(data[1], ky[:1], 40, 7, "any")[0])

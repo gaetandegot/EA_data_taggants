@@ -143,7 +143,11 @@ PRESETS = {"labelfree": "label-free, 10 keys x 50, eps 16", "hard": "same-label,
            "hard_mom": "SGD + momentum 0.9 (lr 0.01), same-label, 20 keys x 25, eps 8, k0=28",
            "avail": "availability poisoning, 2,500 poisons (5%), eps 8, k0=28 (J = -CE on 1,000 held-out test images)",
            "avail_ho": "availability, held-out acceptance: gradient from 4,000 test images, steps accepted on 1,000 others, "
-                       "2,500 poisons, eps 8, k0=28"}
+                       "2,500 poisons, eps 8, k0=28",
+           "avail_cls": "class-targeted availability: 5 classes, all 2,500 of their training images poisoned (5%), eps 8, "
+                        "gradient from 200 of their test images, acceptance on 100, accuracy on the other 200, k0=28",
+           "avail_cls_any": "class-targeted availability: 5 classes, 2,500 poisons (5%) from ANY class, eps 8, "
+                            "gradient from 200 of their test images, acceptance on 100, accuracy on the other 200, k0=28"}
 
 
 def select_stages(r, job="select"):
@@ -381,7 +385,7 @@ def summary(seed, r, preset, done):
     out["ablation"] = ablation_table(ab)
     if preset == "backdoor":
         out["beval"] = jload(r / "beval.json")
-    if preset in ("avail", "avail_ho"):
+    if preset in ("avail", "avail_ho", "avail_cls", "avail_cls_any"):
         out["aeval"] = jload(r / "aeval.json")
     return out
 

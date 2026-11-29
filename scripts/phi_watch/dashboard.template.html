@@ -319,13 +319,14 @@ function availTable(runs) {
   const arm = { noise: "random &plusmn;eps noise", gm: "GM (aligned against the validation gradient)", ladder: "Gradient Steering" };
   const ho = runs.some(r => r.aeval && r.aeval.n_acc);  // held-out acceptance set: one more column
   const f3c = x => x == null ? "-" : Number(x).toFixed(3);
-  const cell = e => e ? `<td class="num">${pc(e.acc_eval)}</td><td class="num small">${f3c(e.ce_val)}</td>${ho ? `<td class="num small">${f3c(e.ce_acc)}</td>` : ""}` : `<td class="num small">-</td><td class="num small">-</td>${ho ? `<td class="num small">-</td>` : ""}`;
+  const oth = runs.some(r => r.aeval && r.aeval.classes);  // class-targeted: accuracy on the other classes too
+  const cell = e => (oth ? `<td class="num">${e ? pc(e.acc_other) : "-"}</td>` : "") + (e ? `<td class="num">${pc(e.acc_eval)}</td><td class="num small">${f3c(e.ce_val)}</td>${ho ? `<td class="num small">${f3c(e.ce_acc)}</td>` : ""}` : `<td class="num small">-</td><td class="num small">-</td>${ho ? `<td class="num small">-</td>` : ""}`);
   const rows = [`<tr><td>no poison (Alice)</td>${runs.map(r => cell(r.aeval && r.aeval.alice)).join("")}</tr>`]
     .concat(k0s.flatMap(k => ["noise", "gm", "ladder"].map(a => `<tr><td>${arm[a]}, k0 = ${k}</td>${runs.map(r => cell(r.aeval && r.aeval.k0 && r.aeval.k0[k] && r.aeval.k0[k][a])).join("")}</tr>`))).join("");
-  return `<div class="tablewrap"><table><tr><th></th>${runs.map(r => `<th class="num">seed ${esc(r.seed)}: test acc</th><th class="num">${ho ? "gradient-pool CE" : "val CE"}</th>${ho ? `<th class="num">acceptance CE</th>` : ""}`).join("")}</tr>${rows}</table></div>
+  return `<div class="tablewrap"><table><tr><th></th>${runs.map(r => (oth ? `<th class="num">seed ${esc(r.seed)}: other classes</th><th class="num">target classes</th>` : `<th class="num">seed ${esc(r.seed)}: test acc</th>`) + `<th class="num">${ho ? "gradient-pool CE" : "val CE"}</th>${ho ? `<th class="num">acceptance CE</th>` : ""}`).join("")}</tr>${rows}</table></div>
     <p class="small">${(() => { const a = (runs.find(r => r.aeval) || {}).aeval || {}; const n = x => x == null ? "?" : Number(x).toLocaleString("en");
       return ho ? `Clean accuracy on ${n(a.n_eval)} test images never seen by the attacker. Gradient-pool CE: loss on the ${n(a.n_val)} images that give the ladder's gradient; acceptance CE: loss on ${n(a.n_acc)} other images on which every step is accepted (the objective, maximised).`
-                : `Clean accuracy on ${n(a.n_eval)} test images never seen by the attacker; validation CE on the attacker's ${n(a.n_val)} held-out test images (the objective, maximised).`; })()} White-box Bob from Alice's state at k0.</p>`;
+                : `Clean accuracy on ${n(a.n_eval)} test images never seen by the attacker; validation CE on the attacker's ${n(a.n_val)} held-out test images (the objective, maximised).`; })()} ${oth ? ` Class-targeted: accuracy on the target classes' held-out images and on the ${(((runs.find(r => r.aeval) || {}).aeval || {}).n_other || "?").toLocaleString("en")} test images of the other classes (collateral damage). Target classes: ${runs.filter(r => r.aeval && r.aeval.classes).map(r => `seed ${esc(r.seed)}: ${r.aeval.classes.join(", ")}`).join("; ")}.` : ""} White-box Bob from Alice's state at k0.</p>`;
 }
 
 function seedsTable(machines) {
@@ -365,6 +366,12 @@ function seedsTable(machines) {
     <h3>Backdoor: CE of the triggered crafting batch from the GM start, after each kept ladder iteration</h3>${ladderTable(bd)}`;
   const mom = all.filter(r => r.preset === "hard_mom");
   if (mom.length) html += `<h2>SGD with momentum 0.9 (lr 0.01), hard same-label (20 keys x 25, eps 8): key CE from the GM start, after each kept ladder iteration</h2>${ladderTable(mom)}`;
+  const avca = all.filter(r => r.preset === "avail_cls_any");
+  if (avca.length) html += `<h2>Class-targeted availability (5 classes; 2,500 poisons = 5% from any class, eps 8, k0 = 28): clean test accuracy</h2>${availTable(avca)}
+    <h3>Class-targeted availability, any-class poisons: objective on the acceptance set (minus its CE) from the GM start, after each kept ladder iteration (correct = correctly classified acceptance images)</h3>${ladderTable(avca, "correct")}`;
+  const avc = all.filter(r => r.preset === "avail_cls");
+  if (avc.length) html += `<h2>Class-targeted availability, in-class poisons (abandoned: the single 5-class poison step wrecks the clean model): clean test accuracy</h2>${availTable(avc)}
+    <h3>Class-targeted availability: objective on the acceptance set (minus its CE) from the GM start, after each kept ladder iteration (correct = correctly classified acceptance images)</h3>${ladderTable(avc, "correct")}`;
   const avh = all.filter(r => r.preset === "avail_ho");
   if (avh.length) html += `<h2>Availability with a held-out acceptance set (gradient from 4,000 test images, steps accepted on 1,000 others; accuracy on the remaining 5,000)</h2>${availTable(avh)}
     <h3>Held-out availability: objective on the acceptance set (minus its CE) from the GM start, after each kept ladder iteration (correct = correctly classified acceptance images)</h3>${ladderTable(avh, "correct")}`;

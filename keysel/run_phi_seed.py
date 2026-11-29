@@ -38,7 +38,7 @@ from .phi_transport import Replay
 NC = 100
 DEFAULTS = dict(arch="resnet18_gn_silu", epochs=40, bs=512, lr=0.05, wd=5e-4, warmup=1, sched="cosine", n_keys=10,
                 per_key=50, eps=16.0, steps=240, restarts=2, pick="any", k0s=[32, 28, 24], ablation=True, keys="noise",
-                momentum=0.0, avail_val=1000, avail_acc=0)
+                momentum=0.0, avail_val=1000, avail_acc=0, avail_cls=0, avail_cls_poisons=True)
 
 
 def parse_set(items):
@@ -79,14 +79,32 @@ def real_targets(n, seed, Xte, yte, nc=NC):
     return kx, ky, ii
 
 
-def avail_split(seed, n_test, n_val=1000, n_acc=0):
+def avail_split(seed, n_test, n_val=1000, n_acc=0, pool=None):
     """Availability poisoning, three disjoint parts of the test set (deterministic in the seed): the attacker's
     gradient pool (the ladder's adjoint starts from grad J on it, J = -CE), the attacker's acceptance set (a candidate
     is kept only if J on these images improves; n_acc = 0: accept on the gradient pool, the first availability runs)
-    and the evaluation images (accuracy reported in aeval, never seen by the attacker). Returns (val, acc, eval)."""
+    and the evaluation images (accuracy reported in aeval, never seen by the attacker). Returns (val, acc, eval).
+    pool: restrict the split to these test indices (class-targeted availability, see avail_classes)."""
     g = torch.Generator().manual_seed(seed * 100003 + 5151)
-    perm = torch.randperm(n_test, generator=g)
+    perm = torch.randperm(n_test if pool is None else len(pool), generator=g)
+    if pool is not None:
+        perm = pool[perm]
     return perm[:n_val], perm[n_val:n_val + n_acc], perm[n_val + n_acc:]
+
+
+def avail_classes(cfg):
+    """Class-targeted availability: the avail_cls target classes (deterministic in the seed); None = all classes."""
+    n = cfg.get("avail_cls", 0)
+    if not n:
+        return None
+    return torch.randperm(NC, generator=torch.Generator().manual_seed(cfg["seed"] * 100003 + 6161))[:n].sort().values
+
+
+def avail_parts(cfg, data):
+    """(val, acc, eval) test indices of an availability run: the whole test set, or only the target classes' images."""
+    cls = avail_classes(cfg)
+    pool = None if cls is None else torch.nonzero(torch.isin(data[3].cpu(), cls)).flatten()
+    return avail_split(cfg["seed"], len(data[3]), cfg.get("avail_val", 1000), cfg.get("avail_acc", 0), pool)
 
 
 def avail_images(data, ii):
@@ -110,9 +128,15 @@ def selection(cfg, data, pick):
         return kx, ky, idx, torch.zeros(len(idx), dtype=torch.long)
     if cfg.get("keys", "noise") == "avail":  # availability: keys = the attacker's clean validation images, true labels
         assert cfg["n_keys"] == 1 and pick == "any", "avail: n_keys=1 and pick=any"
-        vi, _, _ = avail_split(cfg["seed"], len(data[3]), cfg.get("avail_val", 1000), cfg.get("avail_acc", 0))
+        vi, _, _ = avail_parts(cfg, data)
         kx, ky = avail_images(data, vi)
-        idx = poison_subsets(data[1], ky[:1], cfg["per_key"], cfg["seed"], "any")[0]
+        cls = avail_classes(cfg)
+        if cls is None or not cfg.get("avail_cls_poisons", True):  # poisons from any class
+            idx = poison_subsets(data[1], ky[:1], cfg["per_key"], cfg["seed"], "any")[0]
+        else:  # class-targeted: the poisons are training images of the target classes
+            own = torch.nonzero(torch.isin(data[1].cpu(), cls)).flatten()
+            assert len(own) >= cfg["per_key"], f"the target classes have only {len(own)} training images"
+            idx = own[torch.randperm(len(own), generator=torch.Generator().manual_seed(cfg["seed"] * 100003 + 77777))][:cfg["per_key"]]
         return kx, ky, idx, torch.zeros(len(idx), dtype=torch.long)
     if cfg.get("keys", "noise") == "real":
         kx, ky, _ = real_targets(cfg["n_keys"], cfg["seed"], data[2], data[3])
@@ -160,7 +184,7 @@ def craft_gm(out_file, cfg, data, pick, dev, log, model):
     P = {"idx": idx, "X_signed": torch.cat(part["X"]), "keys": (kx, ky), "key_of": key_of, "pick": pick,
          "craft": part["scores"], "restarts": cfg["restarts"], "obj_sign": objective_sign(cfg)}
     if cfg.get("keys", "noise") == "avail" and cfg.get("avail_acc", 0):  # held-out acceptance set of the ladder
-        P["accept_keys"] = avail_images(data, avail_split(cfg["seed"], len(data[3]), cfg["avail_val"], cfg["avail_acc"])[1])
+        P["accept_keys"] = avail_images(data, avail_parts(cfg, data)[1])
     torch.save(P, out_file)
     part_f.unlink()
     return P
@@ -321,17 +345,25 @@ def avail_eval(out, cfg, data, dev, log):
     P = _load(out / "poisons.pt")
     kx, ky = P["keys"]
     kx, ky = kx.to(dev, rp.dtype), ky.to(dev)
-    _, ai, ei = avail_split(cfg["seed"], len(data[3]), cfg.get("avail_val", 1000), cfg.get("avail_acc", 0))
+    _, ai, ei = avail_parts(cfg, data)
     Xe, ye = data[2][ei], data[3][ei]
+    cls = avail_classes(cfg)
+    if cls is not None:  # class-targeted: also the accuracy on the other classes' test images (collateral damage)
+        oi = torch.nonzero(~torch.isin(data[3].cpu(), cls)).flatten()
+        Xo, yo = data[2][oi], data[3][oi]
     ax, ay = avail_images(data, ai) if len(ai) else (None, None)
     if ax is not None:
         ax, ay = ax.to(dev, rp.dtype), ay.to(dev)
     res.update(n_val=len(ky), n_acc=len(ai), n_eval=len(ei), n_poisons=len(P["idx"]), eps=cfg["eps"])
+    if cls is not None:
+        res.update(classes=cls.tolist(), n_other=len(oi))
 
     def report(th):
         v = keys_report(rp.model, th, kx, ky)
         r = {"acc_eval": accuracy(rp.model, th, Xe, ye, dev), "acc_val": sum(v["hit"]) / len(v["hit"]),
              "ce_val": v["ce"]}
+        if cls is not None:
+            r["acc_other"] = accuracy(rp.model, th, Xo, yo, dev)
         if ax is not None:  # the held-out acceptance set (used to accept the ladder's steps, not for gradients)
             a = keys_report(rp.model, th, ax, ay)
             r.update(acc_acc=sum(a["hit"]) / len(a["hit"]), ce_acc=a["ce"])
