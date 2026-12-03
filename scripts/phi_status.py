@@ -22,7 +22,7 @@ SCHEMA = 2
 MAX_FAILURES = 8
 HERE = Path(__file__).resolve().parent
 # rough GPU minutes, for the ETA only (tarse, RTX 4000 Ada, 10 keys x 50 images)
-EST_MIN = {"alice": 15, "gm": 12, "ablation": 40, "ladder": {32: 40, 28: 48, 24: 58}}
+EST_MIN = {"alice": 15, "gm": 12, "ablation": 40, "ladder": {32: 40, 28: 48, 24: 58, 20: 65, 16: 78, 12: 92, 8: 105}}
 
 
 def iso(ts):
@@ -128,6 +128,9 @@ PRESETS = {"labelfree": "label-free, 10 keys x 50, eps 16", "hard": "same-label,
            "select": "adjoint image selection (k0=32)",
            "select2": "normalised image selection (k0=32)",
            "deit_auto": "DeiT-tiny, same-label, 20 keys x 25, eps 8, lr search",
+           "relu_auto": "fit-matched ReLU twin of the label-free run: lr search (0.1/0.2/0.4, train loss <= 0.25), GM, "
+                        "4-iteration ladder at k0=32, section 5.2 diagnostics",
+           "relu_auto_decide": "fit-matched ReLU twin (decides the shared lr): lr search, GM, ladder k0=32, diagnostics",
            "deit_auto_decide": "DeiT-tiny, same-label, 20 keys x 25, eps 8, lr search (decides)",
            "export": "export poisons to the shared folder", "robust": "robustness of ResNet poisons: shuffle / DeiT / both",
            "robust_deit": "robustness of DeiT poisons: shuffle / ResNet / both",
@@ -146,6 +149,10 @@ PRESETS = {"labelfree": "label-free, 10 keys x 50, eps 16", "hard": "same-label,
                        "2,500 poisons, eps 8, k0=28",
            "avail_cls": "class-targeted availability: 5 classes, all 2,500 of their training images poisoned (5%), eps 8, "
                         "gradient from 200 of their test images, acceptance on 100, accuracy on the other 200, k0=28",
+           "relu": "ReLU twin of the label-free run (ResNet18-GN, 10 keys x 50, eps 16): Alice, GM, 4-iteration ladder at k0=32",
+           "diag": "section 5.2 diagnostics at the GM poisons, k0=32: amplification (4 epochs), real/predicted gain vs "
+                   "radius, even part, ReLU switches",
+           "diag_full": "amplification followed to the end of training (SiLU), from the start of epochs 4..36",
            "avail_cls_any": "class-targeted availability: 5 classes, 2,500 poisons (5%) from ANY class, eps 8, "
                             "gradient from 200 of their test images, acceptance on 100, accuracy on the other 200, k0=28"}
 
@@ -189,6 +196,9 @@ def deit_auto_stages(r):
         n = sum(count(c / "R0" / "log.jsonl", EPOCH_RE) for c in cands)
         return [search], 60 * (1 - n / 120) + 330, {}, {}, None
     stages, remaining, ab, cfg = run_stages(ch.resolve())
+    if (ch.resolve() / "state" / "gm.done").exists() and not any(x in cfg.get("arch", "deit") for x in ("silu", "deit")):
+        dst, drem = diag_stages(ch.resolve())  # relu_auto: the section 5.2 diagnostics after the ladder
+        stages, remaining = stages + dst, remaining + drem
     return [search] + stages, remaining, ab, cfg, ch.resolve()
 
 
@@ -217,11 +227,25 @@ def robust_stages(r, preset="robust"):
              "updated": iso(mtime(r / "robust.log"))}], 0 if done else {"robust_spread": 60, "robust_same": 75, "robust_lf": 45, "robust_white0": 120}.get(preset, 130) * (1 - n / total), res
 
 
+def done_marker(preset):
+    """Completion marker (in <run>/state) of a job of the chain, as in scripts/phi_tick.sh."""
+    if preset in ("select", "select2", "export", "diag", "diag_full") or re.fullmatch(r"ladder\d+(\+\d+)*", preset):
+        return f"{preset}.done"
+    if re.fullmatch(r"hardrep\d+", preset):
+        return f"ladder{preset[7:]}.done"
+    return "retry.done" if preset.endswith("_retry") else "all.done"
+
+
 def preset_label(preset):
     if preset.endswith("_retry"):
         return preset_label(preset[:-6]) + " (retry of the stopped ladders)"
     if preset.startswith("budget_e16_"):
         return f"data budget, DeiT-tiny, 10 keys x 50, eps 16, GM + ladder at {preset[11:].replace('_', '/')}, k0=28"
+    if re.fullmatch(r"ladder\d+(\+\d+)*", preset):
+        return f"4-iteration ladder at k0={preset[6:].replace('+', ', ')} on the finished run (early windows)"
+    if re.fullmatch(r"hardrep\d+", preset):
+        return (f"hard same-label run rebuilt here (Alice + GM, checked against the exported poisons), then 4-iteration "
+                f"ladder at k0={preset[7:]}")
     return PRESETS.get(preset, preset)
 
 
@@ -258,7 +282,9 @@ def budget_stages(r, preset="budget"):
 
 def run_stages(r):
     cfg = jload(r / "config.json") or {}
-    epochs, n_keys, k0s = cfg.get("epochs", 40), cfg.get("n_keys", 10), cfg.get("k0s", [32, 28, 24])
+    epochs, n_keys, k0s = cfg.get("epochs", 40), cfg.get("n_keys", 10), list(cfg.get("k0s", [32, 28, 24]))
+    k0s += sorted((int(p.parent.name[1:]) for p in (r / "e2").glob("k*/recenter_gm") if p.parent.name[1:].isdigit()
+                   and int(p.parent.name[1:]) not in k0s), reverse=True)  # extra ladders (presets ladder<k>, hardrep<k>)
     iters = int(os.environ.get("ITERS", 4))
     st = r / "state"
     stages, remaining = [], 0.0
@@ -348,6 +374,39 @@ def seed_of(r, cfg):
     return cfg.get("seed", int(tail_) if tail_.isdigit() else None)
 
 
+DIAG = ("diverge", "gapdiag", "evenpart", "switches")
+
+
+def diag_results(r):
+    """Compact results of keysel/phi_diag.py (<run>/diag/)."""
+    d = r / "diag"
+    kap = jload(d / "kappa_w4.json") or {}
+    full = jload(d / "kappa_full.json") or {}
+    gap = jload(d / "gapdiag.json") or {}
+    ev = jload(d / "even_part.json") or {}
+    sw = jload(d / "switches.json") or {}
+    return {"kappa": {k: {"k": v["k"], "norm": v["norm"], "end": v.get("kappa_end")} for k, v in kap.items()},
+            "kappa_full": {k: {"k": v["k"], "norm": v["norm"], "end": v.get("kappa_end")} for k, v in full.items()},
+            "gap": {k.split("_", 1)[1]: {x: v.get(x) for x in ("real_over_pred", "dynamics_factor", "curvature_factor", "cos_final")}
+                    for k, v in gap.items() if k.startswith("radius_")},
+            "even": {m: [(x["norm_perturbation"], x["even"]) for x in ev.get(m, [])] for m in ("poison_step", "span")},
+            "switches": [(x.get("norm"), x.get("mean_last10"), x.get("final_dist")) for x in sw.get("span", [])]}
+
+
+def diag_stages(r, names=DIAG):
+    st = r / "state"
+    res = diag_results(r)
+    texts = {"diverge": f"{len(res['kappa'])}/18 points", "unroll": f"{len(res['kappa_full'])}/18 points",
+             "gapdiag": "real/pred " + ", ".join(f"r={float(k):.4g}: {v['real_over_pred']:.2f}" for k, v in res["gap"].items()
+                                                 if v.get("real_over_pred") is not None) if res["gap"] else "pending",
+             "evenpart": "done" if res["even"]["span"] else "pending",
+             "switches": "done" if res["switches"] else "pending (ReLU only)"}
+    stages = [{"name": f"diag_{s}", "done": (st / f"diag_{s}.done").exists(), "count": int((st / f"diag_{s}.done").exists()),
+               "total": 1, "text": texts[s], "updated": iso(mtime(r / f"diag_{s}.log"))} for s in names]
+    remaining = {"diverge": 25, "gapdiag": 90, "evenpart": 10, "switches": 10, "unroll": 130}
+    return stages, sum(remaining[s["name"][5:]] for s in stages if not s["done"])
+
+
 def summary(seed, r, preset, done):
     """Results of one job of the chain (for the cross-seed tables of the dashboard)."""
     out = {"seed": seed, "run_dir": str(r), "run_name": r.name, "preset": preset, "label": preset_label(preset),
@@ -358,6 +417,10 @@ def summary(seed, r, preset, done):
                                                              for k, v in res.get("bob", {}).items()}}
         return out
     if preset == "export":
+        return out
+    if preset in ("diag", "diag_full"):
+        out["arch"] = (jload(r / "config.json") or {}).get("arch")
+        out["diag"] = diag_results(r)
         return out
     if preset in ("robust", "robust_deit", "robust_spread", "robust_same", "robust_lf", "robust_white0"):
         res = robust_stages(r, preset)[2]
@@ -374,7 +437,7 @@ def summary(seed, r, preset, done):
                                     for s in stages if s["name"].startswith("budget_ladder")},
                          "alice": res.get("alice", {}).get("ce"), "lr": cfg.get("lr"), "eps": cfg.get("eps")}
         return out
-    if preset in ("deit_auto", "deit_auto_decide"):
+    if preset in ("deit_auto", "deit_auto_decide", "relu_auto", "relu_auto_decide"):
         stages, _, ab, cfg, chosen = deit_auto_stages(r)
         out["lr"] = cfg.get("lr") if cfg else None
     else:
@@ -397,7 +460,7 @@ def status(r, relaunched, preset="labelfree"):
         stages, remaining = select_stages(r, preset)
         ab, cfg = {}, jload(r / "config.json") or {}
         all_done = (st / f"{preset}.done").exists()
-    elif preset in ("deit_auto", "deit_auto_decide"):
+    elif preset in ("deit_auto", "deit_auto_decide", "relu_auto", "relu_auto_decide"):
         stages, remaining, ab, cfg, chosen = deit_auto_stages(r)
         logdir = chosen or r
         all_done = (st / "all.done").exists()
@@ -406,6 +469,10 @@ def status(r, relaunched, preset="labelfree"):
         stages, remaining, ab, cfg = [{"name": "export", "done": all_done, "count": int(all_done), "total": 1,
                                        "text": "poisons copied to the shared folder" if all_done else "pending",
                                        "updated": None}], 0, {}, jload(r / "config.json") or {}
+    elif preset in ("diag", "diag_full"):
+        stages, remaining = diag_stages(r, ("unroll",) if preset == "diag_full" else DIAG)
+        ab, cfg = {}, jload(r / "config.json") or {}
+        all_done = (st / f"{preset}.done").exists()
     elif preset in ("robust", "robust_deit", "robust_spread", "robust_same", "robust_lf", "robust_white0"):
         stages, remaining, _ = robust_stages(r, preset)
         ab, cfg = {}, {}
@@ -416,7 +483,7 @@ def status(r, relaunched, preset="labelfree"):
         all_done = (st / ("retry.done" if preset.endswith("_retry") else "all.done")).exists()
     else:
         stages, remaining, ab, cfg = run_stages(r)
-        all_done = (st / "all.done").exists()
+        all_done = (st / done_marker(preset)).exists()
     current = read(st / "current", "")
     running = queue_running(r)
     cur = next((s for s in stages if s["name"] == current), None)
@@ -462,7 +529,7 @@ def main():
             if len(f) >= 2:
                 preset = f[2] if len(f) > 2 else "labelfree"
                 r = Path(f[1])
-                done = (r / "state" / (f"{preset}.done" if preset in ("select", "select2", "export") else "retry.done" if preset.endswith("_retry") else "all.done")).exists()
+                done = (r / "state" / done_marker(preset)).exists()
                 jobs.append((int(f[0]), r, preset, done))
         active = next((j for j in jobs if not j[3]), jobs[-1])
         s = status(active[1], relaunched, active[2])

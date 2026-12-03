@@ -175,6 +175,21 @@ function summaries(machines) {
   return out.sort((a, b) => (a.seed ?? 99) - (b.seed ?? 99));
 }
 
+function mergeLadders(bases, donors) {
+  // a seed's column gathers its ladders from every job on that seed (e.g. k0 = 16 rebuilt on another machine): per k0,
+  // the entry with results and the most kept iterations wins (the base run's own on a tie), tagged with its host
+  return bases.map(b => {
+    const best = {};
+    for (const d of [b, ...donors.filter(d => d !== b && d.seed === b.seed)])
+      for (const s of d.ladders || []) {
+        const cur = best[s.name], score = x => x.s.ce_iters ? 1 + (x.s.count || 0) : 0;
+        const cand = { s: d.host !== b.host ? { ...s, host: d.host } : s };
+        if (!cur || score(cand) > score(cur)) best[s.name] = cand;
+      }
+    return { ...b, ladders: Object.values(best).map(x => x.s) };
+  });
+}
+
 function ladderTable(runs, hitWord = "hits") {
   const k0s = [...new Set(runs.flatMap(r => (r.ladders || []).map(s => +s.name.slice(8))))].sort((a, b) => b - a);
   const rows = k0s.map(k => `<tr><td>k0 = ${k}</td>${runs.map(r => {
@@ -183,7 +198,7 @@ function ladderTable(runs, hitWord = "hits") {
     const nk = s.n_keys ?? r.n_keys ?? 10;
     const hits = s.hits != null ? `${hitWord} <span class="${hitWord === "hits" && s.hits === nk ? "hit-all" : ""}">${s.hits}/${nk}</span>`
       : s.start_hits != null ? `GM start: ${hitWord} ${s.start_hits}/${s.start_n ?? nk}` : "";
-    return `<td><span class="path">${s.ce_iters.map(f3).join(" &rarr; ")}</span><br><span class="small">${hits}${hits ? " &middot; " : ""}${esc(s.text)}</span></td>`;
+    return `<td><span class="path">${s.ce_iters.map(f3).join(" &rarr; ")}</span><br><span class="small">${hits}${hits ? " &middot; " : ""}${esc(s.text)}${s.host ? ` &middot; on ${esc(s.host)}` : ""}</span></td>`;
   }).join("")}</tr>`).join("");
   return `<div class="tablewrap"><table><tr><th></th>${runs.map(r => `<th>seed ${esc(r.seed)} (${esc(r.host)})</th>`).join("")}</tr>${rows}</table></div>`;
 }
@@ -333,7 +348,10 @@ function seedsTable(machines) {
   const all = summaries(machines);
   if (!all.length) return "";
   let html = "";
-  const lf = all.filter(r => r.preset === "labelfree"), hard = all.filter(r => r.preset === "hard");
+  const lf = all.filter(r => r.preset === "labelfree");
+  // hard same-label runs: extra ladders (presets ladder<k>, hardrep<k>, possibly on a rebuilt copy elsewhere) join their seed
+  const hardJobs = all.filter(r => r.preset === "hard" || (/^(hardrep|ladder)\d/.test(r.preset || "") && /^phi20_e8_same_s\d+(_rep)?$/.test(r.run_name || "")));
+  const hard = mergeLadders(all.filter(r => r.preset === "hard"), hardJobs);
   // one selection column per run: the select2 summary (a superset, written later) wins over select
   const selBy = {};
   all.filter(r => r.preset === "select" || r.preset === "select2").forEach(r => {

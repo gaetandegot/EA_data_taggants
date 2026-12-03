@@ -91,11 +91,12 @@ def span_counts(rp, e, theta, Xs, v, s, log=print):
 
 def run_switches(run, k0=32, e=33, poisons="poisons_snapshot_iter4.pt", seed=123, norm=0.016,
                  state_scales=(1, 1 / 4, 1 / 16, 1 / 64, 1 / 256, 1 / 1024), span_scales=(1, 1 / 16, 1 / 256, 1 / 1024),
-                 device="cuda", log=print):
+                 device="cuda", log=print, poisons_path=None, out_dir=None):
     set_deterministic()
     run = Path(run)
     rp, P, cfg = replay_from_run(run, device)
-    X_cur = _load(run / "e2" / f"k{k0}" / "recenter" / poisons)["X_signed"].to(device, rp.dtype)
+    X_cur = _load(Path(poisons_path) if poisons_path else run / "e2" / f"k{k0}" / "recenter" / poisons)["X_signed"] \
+        .to(device, rp.dtype)
     _, _, pres = bob_traj(rp, k0, X_cur)
     theta = pres[e]
     g = torch.Generator().manual_seed(seed)
@@ -103,7 +104,7 @@ def run_switches(run, k0=32, e=33, poisons="poisons_snapshot_iter4.pt", seed=123
     v = v * (norm / v.norm())
     clean_x, _ = rp.batch(e + 1, 0)
     res = {"state": state_counts(rp, theta, v, state_scales, {"poison_batch": X_cur, "clean_batch": clean_x}, log)}
-    f = run / "e2" / f"k{k0}" / "recenter" / "switches.json"
+    f = (Path(out_dir) if out_dir else run / "e2" / f"k{k0}" / "recenter") / "switches.json"
     f.write_text(json.dumps(res, indent=1))
     res["span"] = []
     for s in span_scales:

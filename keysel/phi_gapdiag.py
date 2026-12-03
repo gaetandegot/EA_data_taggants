@@ -124,7 +124,10 @@ def decompose(rp, k0, X, y, groups, X_cur, X_new, pred, thB, pres, q, J0, kx, ky
 
 def run_gapdiag(run, k0=32, radii=(1 / 32, 1 / 128), steps=120, eps=16 / 255, kink_epoch=33,
                 scales=(1.0, 0.25, 0.0625), poisons="poisons_snapshot_iter4.pt", out_name="e2", device="cuda",
-                log=print):
+                log=print, poisons_path=None, out_dir=None, kink_radius=None):
+    """poisons_path / out_dir (optional): poisons file and output folder (default <run>/<out_name>/k<k0>/recenter/
+    <poisons>); kink_radius: radius factor whose real displacement feeds the kink test (default: the first one).
+    Resumable per radius when out_dir/gapdiag.json exists."""
     set_deterministic()
     run = Path(run)
     rp, P, cfg = replay_from_run(run, device)
@@ -133,10 +136,12 @@ def run_gapdiag(run, k0=32, radii=(1 / 32, 1 / 128), steps=120, eps=16 / 255, ki
     pd = rp.pidx.to(device)
     X, y = rp.Xf[pd].clone(), rp.ytr[pd]
     groups = [(P["key_of"] == k).nonzero().flatten().to(device) for k in range(len(ky))]
-    out = run / out_name / f"k{k0}" / "recenter"
-    X_cur = _load(out / poisons)["X_signed"].to(device, rp.dtype)
+    out = Path(out_dir) if out_dir else run / out_name / f"k{k0}" / "recenter"
+    out.mkdir(parents=True, exist_ok=True)
+    X_cur = _load(Path(poisons_path) if poisons_path else out / poisons)["X_signed"].to(device, rp.dtype)
     res_f = out / "gapdiag.json"
-    res = {}
+    res = json.loads(res_f.read_text()) if out_dir and res_f.exists() else {}
+    kink_radius = radii[0] if kink_radius is None else kink_radius
     thB, starts, pres = bob_traj(rp, k0, X_cur)
     J0 = keys_report(rp.model, thB, kx, ky)["ce"]
     q = batch_grad(rp.model, thB, kx, ky)
@@ -145,6 +150,8 @@ def run_gapdiag(run, k0=32, radii=(1 / 32, 1 / 128), steps=120, eps=16 / 255, ki
     Pb = adjoint_bob(rp, k0, X_cur, q, starts, log, offload=True)
     log(f"[gap] adjoint along Bob ready ({time.time() - t0:.0f}s)")
     for i, f in enumerate(radii):
+        if f"radius_{f}" in res and (f != kink_radius or "kink_poison_step" in res):
+            continue
         t1 = time.time()
         r = f * eps
         c = craft_B(rp, Pb, k0, X, y, groups, eps, steps, 1, tau=r / 2, gen=torch.Generator().manual_seed(7),
@@ -156,7 +163,7 @@ def run_gapdiag(run, k0=32, radii=(1 / 32, 1 / 128), steps=120, eps=16 / 255, ki
         dec["sec"] = time.time() - t1
         res[f"radius_{f}"] = dec
         res_f.write_text(json.dumps(res, indent=1))
-        if i == 0:  # kink test on the real displacement of the first (largest) radius
+        if f == kink_radius:  # kink test on the real displacement of this radius
             d = presN[kink_epoch] - pres[kink_epoch]
             res["kink_span"] = kink_test(rp, kink_epoch, pres[kink_epoch], X_cur, d, scales, log=log)
             res_f.write_text(json.dumps(res, indent=1))

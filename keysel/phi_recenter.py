@@ -114,8 +114,11 @@ def adjoint_bob(rp, k0, Xs, q_end, starts, log=None, offload=False):
             p = rp.adjoint_step(thj, p, batches[j][0], batches[j][1], rp.lr_step(e, j))
         P[e - 1] = rp.delta_cot(p, e - 1).clone()
         del thetas, batches
+        pn = float(p.double().norm())  # float64: |P| grows ~x25 per epoch before epoch ~23, its float32 square overflows
+        if not torch.isfinite(p).all():  # early windows (k0 <= 8): fail loudly instead of crafting from inf/nan
+            raise FloatingPointError(f"adjoint not finite at epoch {e} (|P| = {pn:.4g}); k0={k0} is too early")
         if log:
-            log(f"  Bob adjoint epoch {e} -> P_{e - 1}: |P| = {float(p.norm()):.4g}")
+            log(f"  Bob adjoint epoch {e} -> P_{e - 1}: |P| = {pn:.4g}")
     return P
 
 

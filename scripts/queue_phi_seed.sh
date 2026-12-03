@@ -5,9 +5,14 @@
 #             iterations, 4 each). SET = config overrides of keysel/run_phi_seed.py, e.g. "n_keys=20 eps=8 pick=target".
 #   select / select2   adjoint image selection on a finished label-free run (keysel/phi_select.py; select2: --extra)
 #   deit_auto hard same-label DeiT-tiny: Alice at each learning rate of LRS (folders R/lr<lr>), the shared choice
-#             (keysel/phi_lr_choice.py; written here if DECIDE=1, else waited for), then the seed job in R/lr<chosen>
+#             (keysel/phi_lr_choice.py; written here if DECIDE=1, else waited for), then the seed job in R/lr<chosen>.
+#             AUTO_SET (default: the DeiT setting), LRFILE and LR_TARGET make it generic (preset relu_auto: ReLU twin
+#             of the label-free run); AUTO_DIAG=1 then runs the section 5.2 diagnostics (diag job) in R/lr<chosen>
 #   export    copy the finished run's poisons to the shared folder outputs/phi_poisons/<run name> (keysel/phi_robust.py)
 #   robust    Bob retrained from scratch: shuffle / other architecture / both (keysel/phi_robust.py), poisons from SRC
+#   diag      section 5.2 diagnostics on a finished run (keysel/phi_diag.py: kappa, gap, even part, ReLU switches),
+#             outputs in R/diag/, completion marker state/diag.done; DIAG_STAGES / DIAG_TAG override the stage list
+#             and the marker (preset diag_full: the full-training unroll of kappa, state/diag_full.done)
 #   budget    DeiT-tiny, 10 keys x PER_KEY (50), k0=28: GM at every budget of BUDGETS, 4-iteration ladder at
 #             LADDER_BUDGETS ("none": GM only); more than 512 positions = one merged poison step (keysel.phi.poison_scale)
 # Only runs inside the GPU window: each command is hard-killed MARGIN_MIN before the window ends and the queue then
@@ -109,6 +114,14 @@ wait_file() {  # wait_file <path> <label>: wait (sleeping, no GPU) until a file 
   ev "found $2"
 }
 
+diag_run() {  # the section 5.2 diagnostics of keysel/phi_diag.py in $RUN (resumable per stage)
+  for st in ${DIAG_STAGES:-diverge gapdiag evenpart switches}; do  # empty = the default list
+    while [ ! -f "$RUN/state/diag_$st.done" ]; do
+      run "diag_$st" "$RUN/diag_$st.log" "$PY" -m keysel.phi_diag --run "$RUN" --stage "$st" && touch "$RUN/state/diag_$st.done"
+    done
+  done
+}
+
 lr_chosen() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['lr'])" "$1"; }
 
 finish() {
@@ -146,7 +159,7 @@ case $JOB in
     finish ;;
 
   deit_auto)
-    SET0="$DEIT_SET"
+    SET0="${AUTO_SET:-$DEIT_SET}"
     for lr in $LRS; do
       RUN=$R/lr$lr
       SET="$SET0 lr=$lr"
@@ -154,26 +167,27 @@ case $JOB in
     done
     if [ "$DECIDE" = 1 ]; then
       [ -f "$LRFILE" ] || "$PY" -m keysel.phi_lr_choice --runs $(for lr in $LRS; do echo "$R/lr$lr"; done) \
-        --out "$LRFILE" >> "$R/lr_choice.log" 2>&1 || { ev "FAILED lr choice"; exit 1; }
+        --out "$LRFILE" --target "${LR_TARGET:-0.5}" >> "$R/lr_choice.log" 2>&1 || { ev "FAILED lr choice"; exit 1; }
     fi
     choice=$LRFILE
     if [ ! -f "$LRFILE" ]; then  # wait for the deciding machine, at most 2 h, then decide on this seed's runs
-      echo waiting_lr > "$R/state/current"; ev "waiting for the DeiT learning rate"
+      echo waiting_lr > "$R/state/current"; ev "waiting for the shared learning rate ($LRFILE)"
       for _ in $(seq 120); do [ -f "$LRFILE" ] && break; sleep 60; done
       if [ ! -f "$LRFILE" ]; then
         choice=$R/lr_choice_local.json
         "$PY" -m keysel.phi_lr_choice --runs $(for lr in $LRS; do echo "$R/lr$lr"; done) --out "$choice" \
-          >> "$R/lr_choice.log" 2>&1 || { ev "FAILED local lr choice"; exit 1; }
+          --target "${LR_TARGET:-0.5}" >> "$R/lr_choice.log" 2>&1 || { ev "FAILED local lr choice"; exit 1; }
         ev "no shared choice after 2 h: decided locally"
       fi
     fi
     L=$(lr_chosen "$choice")
     ln -sfn "lr$L" "$R/chosen"
-    ev "DeiT learning rate $L"
+    ev "chosen learning rate $L"
     RUN=$R/lr$L
     SET="$SET0 lr=$L"
     stage gm
     ladders
+    [ "${AUTO_DIAG:-0}" = 1 ] && diag_run
     finish ;;
 
   budget)
@@ -200,15 +214,31 @@ case $JOB in
     done
     finish "${DONE_TAG:-all}" ;;   # DONE_TAG=retry: a *_retry job of phi_tick.sh on a finished run
 
+  diag)
+    diag_run
+    finish "${DIAG_TAG:-diag}" ;;
+
   seed)
     stage alice
     stage gm
+    if [ -n "${REF_POISONS:-}" ] && [ ! -f "$RUN/replica_check.json" ]; then  # rebuilt run: same GM poisons as the original?
+      "$PY" - "$RUN/poisons.pt" "$REF_POISONS" "$RUN/replica_check.json" <<'PYEOF' >> "$RUN/queue.log" 2>&1
+import json, sys, torch
+a, b = (torch.load(f, map_location="cpu", weights_only=False) for f in sys.argv[1:3])
+d = float((a["X_signed"].float() - b["X_signed"].float()).abs().max())
+r = {"same_idx": bool(torch.equal(a["idx"].cpu(), b["idx"].cpu())), "same_keys": bool(torch.equal(a["keys"][0].cpu(), b["keys"][0].cpu())),
+     "max_abs_diff_X_signed": d, "ref": sys.argv[2]}
+r["identical"] = r["same_idx"] and r["same_keys"] and d == 0.0
+open(sys.argv[3], "w").write(json.dumps(r, indent=1)); print("replica check", r)
+PYEOF
+      ev "replica check: $(cat "$RUN/replica_check.json" 2>/dev/null | tr -d '\n ' | head -c 160)"
+    fi
     stage ablation
     stage ablation ablation3   # fills the gm_same_last arm in runs whose ablation predates it (no-op otherwise)
     ladders
     case " $SET " in *" keys=backdoor "*) stage beval ;; esac   # backdoor: success on the triggered test images
     case " $SET " in *" keys=avail "*) stage aeval ;; esac      # availability: clean accuracy drop (aeval.json)
-    finish ;;
+    finish "${DONE_TAG:-all}" ;;   # DONE_TAG: extra ladders on a finished run (presets ladder<k>, hardrep<k>) keep their own marker
 
   *) ev "unknown JOB $JOB"; exit 1 ;;
 esac

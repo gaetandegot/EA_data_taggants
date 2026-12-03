@@ -38,13 +38,15 @@ def even_part(rp, e, theta, Xs, v, scales, log=print):
 
 
 def run_evenpart(run, k0=32, e=33, poisons="poisons_B.pt", seed=123, norm=0.016,
-                 scales=(1, 1 / 4, 1 / 16, 1 / 64, 1 / 256, 1 / 1024), device="cuda", log=print):
+                 scales=(1, 1 / 4, 1 / 16, 1 / 64, 1 / 256, 1 / 1024), device="cuda", log=print, poisons_path=None,
+                 out_dir=None):
     """poisons: file relative to <run>/e2/k<k0>/ (e.g. poisons_B.pt or recenter/poisons_current.pt)."""
     set_deterministic()
     run = Path(run)
     rp, P, cfg = replay_from_run(run, device)
     d = run / "e2" / f"k{k0}"
-    Xs = _load(d / poisons)["X_signed"].to(device, rp.dtype)
+    Xs = _load(Path(poisons_path) if poisons_path else d / poisons)["X_signed"].to(device, rp.dtype)
+    d = Path(out_dir) if out_dir else d
     _, _, pres = bob_traj(rp, k0, Xs)
     g = torch.Generator().manual_seed(seed)
     v = torch.randn(len(pres[e]), generator=g, dtype=torch.float64).to(device, rp.dtype)
