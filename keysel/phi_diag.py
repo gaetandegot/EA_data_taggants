@@ -11,7 +11,7 @@ Stages (each resumable, outputs in <run>/diag/):
   gapdiag   real / predicted gain of one re-centred step from the GM poisons at each radius of RADII, split into
             dynamics x curvature of J, plus the kink test at eps/32 (keysel/phi_gapdiag.py) -> gapdiag.json
   evenpart  even part of the real SGD map, one step and one epoch, at epoch 33 (keysel/phi_evenpart.py) -> even_part.json
-  switches  ReLU switches at one state and along one epoch (keysel/phi_switches.py; ReLU runs only) -> switches.json
+  switches  ReLU switches at one state and along one epoch (keysel/phi_switches.py; SiLU runs: smooth control) -> switches.json
 The GM poisons are the run's poisons.pt; the four stages share them, so ReLU and SiLU twins of a seed (same keys,
 same poison positions, same data order) are compared at the same point.
 """
@@ -73,9 +73,6 @@ def run_stage(run, stage, device="cuda", log=print, ks=KS, radii=RADII, k0=32, e
     elif stage == "evenpart":
         run_evenpart(run, k0, epoch, device=device, log=log, poisons_path=gm, out_dir=out)
     elif stage == "switches":
-        if "silu" in cfg["arch"] or "smooth" in cfg["arch"]:  # the switch counter replaces the activation by ReLU
-            log("[diag] switches: ReLU runs only, skipped")
-            return
         run_switches(run, k0, epoch, device=device, log=log, poisons_path=gm, out_dir=out)
     else:
         raise ValueError(f"unknown stage {stage!r}")

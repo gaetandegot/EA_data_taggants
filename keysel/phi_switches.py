@@ -1,4 +1,7 @@
-"""Count ReLU activation switches caused by a parameter perturbation (test of the kink mechanism).
+"""Count activation switches (sign changes of pre-activations) caused by a parameter perturbation (kink test).
+
+Works for ReLU and for smooth activations (SiLU): for SiLU a sign change causes no gradient jump, so the counts and
+the distance after the span serve as the smooth control.
 
 (1) one state: number of (image, unit) pairs whose ReLU sign differs between theta and theta + h v, on the poison batch
     and on a clean batch. Kink mechanism: the count is proportional to h (log-log slope 1) as long as it is >> 1.
@@ -27,12 +30,14 @@ def relu_signs(model, theta, x):
     acts = [m for m in model.modules() if hasattr(m, "act")]
     saved = [m.act for m in acts]
 
-    def rec(z, _orig=F.relu):
-        signs.append(z > 0)
-        return _orig(z)
+    def wrap(orig):  # record the sign of the pre-activation, then apply the module's own activation (ReLU or SiLU)
+        def rec(z):
+            signs.append(z > 0)
+            return orig(z)
+        return rec
 
-    for m in acts:
-        m.act = rec
+    for m, s in zip(acts, saved):
+        m.act = wrap(s)
     try:
         model.train()
         model(x)
