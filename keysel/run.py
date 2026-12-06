@@ -201,7 +201,9 @@ def e2(a, data, dev="cuda"):
         kx, ky = make_keys([kid], 0, 32, 32, NC)
         x, y = kx[0].to(dev), int(ky[0])
         assert y == y_csv, "key regeneration mismatch"
-        X = to_float(Xtr[signing_subset(ytr, y, SIGN_N, 0).to(dev)])
+        # default: the signing set depends only on the class (seed 0), so keys sharing a label share their images;
+        # --rand_sign draws a fresh set of SIGN_N images of the class for every key (seed kid + 1)
+        X = to_float(Xtr[signing_subset(ytr, y, SIGN_N, kid + 1 if a.rand_sign else 0).to(dev)])
         z = zero_score(alice, x, y, X)
         t = time.time()
         r = craft_key(alice, x, y, X, steps=a.steps, restarts=a.restarts, augment=a.aug,
@@ -221,6 +223,7 @@ if __name__ == "__main__":
     ap.add_argument("--n_c2", type=int, default=10000)
     ap.add_argument("--smoke", action="store_true", help="tiny end-to-end run into <root>/smoke")
     ap.add_argument("--n_keys_e2", type=int, default=40); ap.add_argument("--e2_out", default="e2")
+    ap.add_argument("--rand_sign", action="store_true", help="e2: fresh random signing images for every key")
     a = ap.parse_args()
     if a.restarts is None:
         a.restarts = 4 if a.stage == "e2" else 8
