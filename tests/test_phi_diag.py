@@ -37,7 +37,13 @@ def test_diag_stages_on_tiny_run(tmp_path, monkeypatch):
         phi_diag.run_stage(out, "gapdiag", **kw)  # resumable: nothing recomputed
         assert (d / "gapdiag.json").stat().st_mtime_ns == mt
         assert set(json.loads((d / "even_part.json").read_text())) >= {"poison_step", "span"}
-        assert (d / "switches.json").exists() == (arch == "tinycnn_gn")
+        phi_diag.run_stage(out, "split", **kw)
+        sp = json.loads((d / "split.json").read_text())
+        assert set(sp) == {"radius_0.5", "radius_0.03125"}
+        for r in sp.values():  # dynamics factor = 1 + prop + kick; both trainings reproduced by the lockstep replay
+            assert abs(r["dynamics_factor"] - 1 - r["prop_term"] - r["kick_term"]) < 1e-4
+            assert r["identity_rel_err"] < 1e-3 and r["ref_replay_dev"] < 1e-6 and r["bob_replay_dev"] < 1e-6
+        assert (d / "switches.json").exists()  # ReLU and SiLU (smooth control)
         if arch == "tinycnn_gn":  # the status script reads the diagnostics (dashboard)
             import importlib.util
             spec = importlib.util.spec_from_file_location("phi_status", "scripts/phi_status.py")

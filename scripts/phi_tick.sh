@@ -2,7 +2,7 @@
 # Called over SSH by the laptop monitor (scripts/phi_watch/PhiWatch.ps1):
 #   ssh <machine> bash ~/EA/EA_data_taggants/scripts/phi_tick.sh
 # The machine's jobs are listed in ~/.config/data-taggants/phi_run.<host>, one per line, run in order:
-#   <seed> <run folder> [preset]     preset: labelfree (default) | select | select2 | hard | hard_deit | real | backdoor | hard_mom | avail | avail_ho | avail_cls | avail_cls_any | relu | diag | diag_full | switches_rerun | ladder<k> | hardrep<k> | deit_auto | deit_auto_decide | relu_auto | relu_auto_decide | export
+#   <seed> <run folder> [preset]     preset: labelfree (default) | select | select2 | hard | hard_deit | real | backdoor | hard_mom | avail | avail_ho | avail_cls | avail_cls_any | relu | diag | diag_full | switches_rerun | split | ladder<k> | hardrep<k> | deit_auto | deit_auto_decide | relu_auto | relu_auto_decide | export
 #                                  | robust | robust_deit | robust_spread | robust_same | robust_lf | robust_white0 | budget | budget_e16 | budget_e16_<b>_<b> | budget100 | <any>_retry
 # The first job that is not finished is the active one. If its queue should be running but is not (GPU window open with
 # >= 30 min left, GPU unused or >= 13 GB free, fewer than 8 consecutive failures), relaunches scripts/queue_phi_seed.sh detached with the
@@ -16,7 +16,7 @@ pointer="$HOME/.config/data-taggants/phi_run.$(hostname -s)"
 [ -f "$pointer" ] || exec /usr/bin/python3 "$repo/scripts/phi_status.py" --none
 
 marker() {  # marker <run folder> <preset>: file whose existence means the job is finished
-  case $2 in select|select2|export|diag|diag_full|switches_rerun|ladder[0-9]*) echo "$1/state/$2.done" ;;
+  case $2 in select|select2|export|diag|diag_full|switches_rerun|split|ladder[0-9]*) echo "$1/state/$2.done" ;;
     hardrep[0-9]*) echo "$1/state/ladder${2#hardrep}.done" ;; *_retry) echo "$1/state/retry.done" ;; *) echo "$1/state/all.done" ;; esac
 }
 SEED="" R="" PRESET=""
@@ -63,6 +63,7 @@ if [ $running = 0 ] && [ ! -f "$(marker "$R" "$PRESET")" ]; then
       switches_rerun)   # switch counter again (SiLU runs were skipped before: their stage marker exists without switches.json)
         [ -f "$R/diag/switches.json" ] || rm -f "$R/state/diag_switches.done"
         job=diag set="" diag_stages=switches diag_tag=switches_rerun ;;
+      split) job=diag set="" diag_stages=split diag_tag=split ;;   # propagation / kick split of the dynamics error (keysel/phi_split.py)
       select) job=select set="" ;;
       select2) job=select2 set="" ;;
       deit_auto) job=deit_auto set="" ;;

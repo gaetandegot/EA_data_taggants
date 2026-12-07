@@ -153,6 +153,8 @@ PRESETS = {"labelfree": "label-free, 10 keys x 50, eps 16", "hard": "same-label,
            "diag": "section 5.2 diagnostics at the GM poisons, k0=32: amplification (4 epochs), real/predicted gain vs "
                    "radius, even part, ReLU switches",
            "diag_full": "amplification followed to the end of training (SiLU), from the start of epochs 4..36",
+           "switches_rerun": "switch counter again (ReLU switches at one state and along one epoch; SiLU: smooth control)",
+           "split": "dynamics error of one re-centred step split into propagation and kick residuals, 7 radii, k0=32",
            "avail_cls_any": "class-targeted availability: 5 classes, 2,500 poisons (5%) from ANY class, eps 8, "
                             "gradient from 200 of their test images, acceptance on 100, accuracy on the other 200, k0=28"}
 
@@ -229,7 +231,7 @@ def robust_stages(r, preset="robust"):
 
 def done_marker(preset):
     """Completion marker (in <run>/state) of a job of the chain, as in scripts/phi_tick.sh."""
-    if preset in ("select", "select2", "export", "diag", "diag_full") or re.fullmatch(r"ladder\d+(\+\d+)*", preset):
+    if preset in ("select", "select2", "export", "diag", "diag_full", "switches_rerun", "split") or re.fullmatch(r"ladder\d+(\+\d+)*", preset):
         return f"{preset}.done"
     if re.fullmatch(r"hardrep\d+", preset):
         return f"ladder{preset[7:]}.done"
@@ -385,11 +387,14 @@ def diag_results(r):
     gap = jload(d / "gapdiag.json") or {}
     ev = jload(d / "even_part.json") or {}
     sw = jload(d / "switches.json") or {}
+    sp = jload(d / "split.json") or {}
     return {"kappa": {k: {"k": v["k"], "norm": v["norm"], "end": v.get("kappa_end")} for k, v in kap.items()},
             "kappa_full": {k: {"k": v["k"], "norm": v["norm"], "end": v.get("kappa_end")} for k, v in full.items()},
             "gap": {k.split("_", 1)[1]: {x: v.get(x) for x in ("real_over_pred", "dynamics_factor", "curvature_factor", "cos_final")}
                     for k, v in gap.items() if k.startswith("radius_")},
             "even": {m: [(x["norm_perturbation"], x["even"]) for x in ev.get(m, [])] for m in ("poison_step", "span")},
+            "split": {k.split("_", 1)[1]: {x: v.get(x) for x in ("dynamics_factor", "prop_term", "kick_term", "curvature_factor")}
+                      for k, v in sp.items() if k.startswith("radius_")},
             "switches": [(x.get("norm"), x.get("mean_last10"), x.get("final_dist")) for x in sw.get("span", [])]}
 
 
@@ -400,10 +405,12 @@ def diag_stages(r, names=DIAG):
              "gapdiag": "real/pred " + ", ".join(f"r={float(k):.4g}: {v['real_over_pred']:.2f}" for k, v in res["gap"].items()
                                                  if v.get("real_over_pred") is not None) if res["gap"] else "pending",
              "evenpart": "done" if res["even"]["span"] else "pending",
-             "switches": "done" if res["switches"] else "pending (ReLU only)"}
+             "switches": "done" if res["switches"] else "pending",
+             "split": "dyn = 1 + prop + kick: " + ", ".join(f"r={float(k):.4g}: {v['prop_term']:+.3f} {v['kick_term']:+.3f}"
+                                                         for k, v in res["split"].items()) if res["split"] else "pending"}
     stages = [{"name": f"diag_{s}", "done": (st / f"diag_{s}.done").exists(), "count": int((st / f"diag_{s}.done").exists()),
                "total": 1, "text": texts[s], "updated": iso(mtime(r / f"diag_{s}.log"))} for s in names]
-    remaining = {"diverge": 25, "gapdiag": 90, "evenpart": 10, "switches": 10, "unroll": 130}
+    remaining = {"diverge": 25, "gapdiag": 90, "evenpart": 10, "switches": 10, "unroll": 130, "split": 210}
     return stages, sum(remaining[s["name"][5:]] for s in stages if not s["done"])
 
 
@@ -418,7 +425,7 @@ def summary(seed, r, preset, done):
         return out
     if preset == "export":
         return out
-    if preset in ("diag", "diag_full"):
+    if preset in ("diag", "diag_full", "switches_rerun", "split"):
         out["arch"] = (jload(r / "config.json") or {}).get("arch")
         out["diag"] = diag_results(r)
         return out
@@ -469,8 +476,9 @@ def status(r, relaunched, preset="labelfree"):
         stages, remaining, ab, cfg = [{"name": "export", "done": all_done, "count": int(all_done), "total": 1,
                                        "text": "poisons copied to the shared folder" if all_done else "pending",
                                        "updated": None}], 0, {}, jload(r / "config.json") or {}
-    elif preset in ("diag", "diag_full"):
-        stages, remaining = diag_stages(r, ("unroll",) if preset == "diag_full" else DIAG)
+    elif preset in ("diag", "diag_full", "switches_rerun", "split"):
+        stages, remaining = diag_stages(r, {"diag_full": ("unroll",), "switches_rerun": ("switches",),
+                                            "split": ("split",)}.get(preset, DIAG))
         ab, cfg = {}, jload(r / "config.json") or {}
         all_done = (st / f"{preset}.done").exists()
     elif preset in ("robust", "robust_deit", "robust_spread", "robust_same", "robust_lf", "robust_white0"):

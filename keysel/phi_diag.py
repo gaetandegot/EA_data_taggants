@@ -12,6 +12,8 @@ Stages (each resumable, outputs in <run>/diag/):
             dynamics x curvature of J, plus the kink test at eps/32 (keysel/phi_gapdiag.py) -> gapdiag.json
   evenpart  even part of the real SGD map, one step and one epoch, at epoch 33 (keysel/phi_evenpart.py) -> even_part.json
   switches  ReLU switches at one state and along one epoch (keysel/phi_switches.py; SiLU runs: smooth control) -> switches.json
+  split     dynamics error of the same re-centred steps split into propagation and kick residuals
+            (keysel/phi_split.py; not in the default list: queue preset split)  -> split.json
 The GM poisons are the run's poisons.pt; the four stages share them, so ReLU and SiLU twins of a seed (same keys,
 same poison positions, same data order) are compared at the same point.
 """
@@ -25,6 +27,7 @@ from .phi import set_deterministic
 from .phi_diverge import make_delta, perturbed_profile
 from .phi_evenpart import run_evenpart
 from .phi_gapdiag import run_gapdiag
+from .phi_split import run_split
 from .phi_switches import run_switches
 from .phi_transport import replay_from_run
 
@@ -72,6 +75,8 @@ def run_stage(run, stage, device="cuda", log=print, ks=KS, radii=RADII, k0=32, e
                     poisons_path=gm, out_dir=out, kink_radius=1 / 32 if 1 / 32 in radii else None)
     elif stage == "evenpart":
         run_evenpart(run, k0, epoch, device=device, log=log, poisons_path=gm, out_dir=out)
+    elif stage == "split":
+        run_split(run, k0, radii=tuple(radii), eps=cfg["eps"] / 255, poisons_path=gm, out_dir=out, device=device, log=log)
     elif stage == "switches":
         run_switches(run, k0, epoch, device=device, log=log, poisons_path=gm, out_dir=out)
     else:
@@ -82,6 +87,6 @@ if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True)
-    ap.add_argument("--stage", required=True, choices=STAGES + ("unroll",))
+    ap.add_argument("--stage", required=True, choices=STAGES + ("unroll", "split"))
     a = ap.parse_args()
     run_stage(a.run, a.stage, device="cuda" if torch.cuda.is_available() else "cpu", log=lambda s: print(s, flush=True))
